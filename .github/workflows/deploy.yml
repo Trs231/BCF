@@ -1,24 +1,88 @@
 name: Deploy to GitHub Pages
 on:
   push:
-    branches: [main]
+    branches: [main, master]
   workflow_dispatch:
 permissions:
   contents: read
   pages: write
   id-token: write
+concurrency:
+  group: pages
+  cancel-in-progress: true
 jobs:
   build-and-deploy:
     runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - run: npm install
-      - run: npm run build
+      - name: Auto-configuration et verification React
+        run: |
+          cat << 'EOF' > prepare-build.cjs
+          const fs = require('fs');
+          const path = require('path');
+          fs.mkdirSync('src', { recursive: true });
+          const dirs = ['.', 'src'];
+          let found = null;
+          for (const d of dirs) {
+            if (!fs.existsSync(d)) continue;
+            for (const f of fs.readdirSync(d)) {
+              const p = path.join(d, f);
+              let st;
+              try { st = fs.statSync(p); } catch (e) { continue; }
+              if (!st.isFile() || st.size < 4000) continue;
+              if (/\.(json|yml|yaml|lock|png|jpg|svg)$/i.test(f)) continue;
+              const txt = fs.readFileSync(p, 'utf8');
+              if (txt.includes('lucide-react') && txt.includes('recharts')) {
+                found = p;
+                break;
+              }
+            }
+            if (found) break;
+          }
+          if (!found) {
+            console.error('ERREUR : Le fichier du tableau de bord (.jsx ou .tsx) est absent du depot GitHub ! Ajoute-le via + -> Upload files.');
+            process.exit(1);
+          }
+          console.log('Tableau de bord trouve :', found);
+          let code = fs.readFileSync(found, 'utf8');
+          code = code.replace(/^\x60{3}[^\n]*\n/, '').replace(/\n\x60{3}(?:eof)?\s*$/, '');
+          fs.writeFileSync('src/App.jsx', code, 'utf8');
+          fs.writeFileSync('package.json', JSON.stringify({
+            name: 'bcf-lyon-2027-dashboard',
+            private: true,
+            version: '1.0.0',
+            type: 'module',
+            scripts: { dev: 'vite', build: 'vite build', preview: 'vite preview' },
+            dependencies: {
+              firebase: '^10.12.0',
+              'lucide-react': '^0.460.0',
+              react: '^18.3.1',
+              'react-dom': '^18.3.1',
+              'react-is': '^18.3.1',
+              recharts: '^2.12.7'
+            },
+            devDependencies: {
+              '@vitejs/plugin-react': '^4.3.1',
+              vite: '^5.4.0'
+            }
+          }, null, 2));
+          fs.writeFileSync('vite.config.js', "import { defineConfig } from 'vite';\nimport react from '@vitejs/plugin-react';\nexport default defineConfig({ plugins: [react()], base: './' });\n");
+          fs.writeFileSync('index.html', '<!DOCTYPE html>\n<html lang="fr">\n<head>\n<meta charset="UTF-8" />\n<meta name="viewport" content="width=device-width, initial-scale=1.0" />\n<title>BCF Lyon 2027 — Performance & Plaisir Lab</title>\n<script src="https://cdn.tailwindcss.com"></script>\n</head>\n<body class="bg-slate-950 text-slate-100">\n<div id="root"></div>\n<script type="module" src="/src/main.jsx"></script>\n</body>\n</html>\n');
+          fs.writeFileSync('src/main.jsx', "import React from 'react';\nimport ReactDOM from 'react-dom/client';\nimport App from './App.jsx';\nReactDOM.createRoot(document.getElementById('root')).render(<React.StrictMode><App /></React.StrictMode>);\n");
+          EOF
+          node prepare-build.cjs
+          rm -f prepare-build.cjs
+      - run: npm install --no-audit --no-fund
+      - run: npm run build && cp dist/index.html dist/404.html
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
           path: ./dist
-      - uses: actions/deploy-pages@v4
+      - id: deployment
+        uses: actions/deploy-pages@v4
